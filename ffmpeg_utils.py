@@ -65,6 +65,11 @@ def probe_has_audio(path) -> bool:
     return any(s.get("codec_type") == "audio" for s in info.get("streams", []))
 
 
+def probe_has_video(path) -> bool:
+    info = probe_streams(path)
+    return any(s.get("codec_type") == "video" for s in info.get("streams", []))
+
+
 def probe_subtitle_tracks(path):
     """List subtitle tracks: [{rel_index, stream_index, codec, language, title}]."""
     info = probe_streams(path)
@@ -142,6 +147,23 @@ def cut_flac(src, start, end, out_path):
     _run([FFMPEG, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(src),
           "-t", f"{dur:.3f}", "-vn", "-acodec", "flac", str(out_path)],
          timeout=600)
+    return out_path
+
+
+def cut_video(src, start, end, out_path):
+    """Cut [start, end) seconds of video (NO audio) into an MP4 clip.
+
+    Re-encodes with libx264 instead of stream-copying: a stream copy can only
+    start on a keyframe, which for long-GOP sources (episodes, movies) can sit
+    seconds away from the requested time - useless for lip detection/sync.
+    Input-side -ss combined with re-encoding is frame-accurate.
+    """
+    dur = max(0.0, end - start)
+    _run([FFMPEG, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(src),
+          "-t", f"{dur:.3f}", "-an", "-sn", "-dn", "-map", "0:v:0",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+          "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
+         timeout=1800)
     return out_path
 
 

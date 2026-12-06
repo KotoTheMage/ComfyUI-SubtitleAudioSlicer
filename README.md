@@ -8,12 +8,21 @@ Two ComfyUI custom nodes for turning subtitled video into training-ready audio:
    separation enabled it instead writes the **clean-voice file per cue**:
    `<timestamp>_voice.flac`. With **no subtitles**, `phrase split` mode cuts
    the track into speech phrases (~2.5–3 s pieces) with empty `.txt`
-   placeholders.
+   placeholders. Optionally (`slice_video`) it also writes a **video-only
+   `.mp4` per segment** under the same timestamp name, for lip detection and
+   lip-sync work.
 2. **Voice Separator (Demucs)** — extracts the whole track's clean **voice**
    stem (`<name>_voice.flac`) using Meta's Demucs.
-3. Use https://github.com/KotoTheMage/ComfyUI-AudioTextLoader.git node to load the phrases + text line with buttons next and previous.
-4. Use https://github.com/KotoTheMage/Comfyui-Dub-Merge.git node to separate the original background from voices, replace original voice with dubbed files, then merge with the background, thus, preserving the original ambience/music/etc with new voice.
-5. (OPTIONAL) Use https://github.com/KotoTheMage/ComfyUI-AudioTrimVisual.git for easy preview/trim of each phrase and for cleaner TTS/recording takes.
+
+> **v1.7.1 — slice_video is a switch.** The `slice_video` input is now a real
+> **BOOLEAN toggle** on the node (was a no/yes dropdown in v1.7.0). Workflows
+> saved on v1.7.0 still load — their "yes"/"no" value is understood.
+
+> **v1.7.0 — video slices for lip sync.** New `slice_video` switch on the
+> slicer: switched ON it also cuts the **video track (no audio)** for every
+> segment and saves it as `<timestamp>.mp4` with the same timestamp name as
+> the audio/txt pair — see *Video slices for lip sync* below.
+
 > **v1.6.0 — no subtitles? phrase split.** New `subtitle_source` option
 > **`phrase split (no subtitles)`**: the node detects speech phrases on the
 > track (on the Demucs voice stem when separation is on, or on `audio_path`),
@@ -96,6 +105,43 @@ phrases, and `phrase_max_seconds` only applies to this mode. Detection quality
 depends on `silence_noise_db` — raise it (e.g. −30) for noisy tracks, lower it
 (e.g. −45) for quiet speech.
 
+## Video slices for lip sync
+
+Switch **`slice_video` ON** (a BOOLEAN toggle since v1.7.1) to also cut the
+**video track (without audio)** for every segment — subtitle mode, phrase
+split mode, separation on or off — and save it next to the audio pair under
+the same timestamp name:
+
+```
+00.00.01.000.flac   <- phrase piece / cue audio
+00.00.01.000.txt    <- transcript (or empty placeholder in phrase mode)
+00.00.01.000.mp4    <- video-only clip of the same [start, end] window
+```
+
+Details worth knowing:
+
+* **Frame-accurate, not keyframe-copied.** Each clip is re-encoded
+  (`libx264`, CRF 18, `veryfast`) instead of stream-copied. A stream copy can
+  only start on a keyframe, which for long-GOP sources (episodes, movies) can
+  sit seconds away from the requested time — useless for lip detection. The
+  re-encode lands on the exact requested frame; clips start at 0.
+* **Same window as the audio.** The video is cut over exactly the same
+  `[start, end]` seconds as the flac/txt pair, so picture and audio stay in
+  sync within one frame duration.
+* **Where the video comes from.** Always `video_path`. Without `audio_path`
+  the audio comes from the same file, so alignment is automatic. With
+  `audio_path` (e.g. the whole-track `voice.flac` from the separator) the
+  Demucs stem preserves the source duration, so timestamps line up with the
+  original video; if the video's duration differs from the audio source by
+  more than 0.5 s the node prints a WARNING — slices are still cut at the
+  audio timestamps, but they will not align when the audio is not from that
+  exact video.
+* **Existing mp4s count for `overwrite_mode`**: in `skip existing` mode a
+  leftover `<timestamp>.mp4` from an earlier run also pushes the name to
+  `_2`, so audio, txt and video never mix across runs.
+* Video slicing adds one re-encode per segment (a few seconds each on CPU);
+  it does not affect the audio pipeline.
+
 ## Two-node chain (alternative)
 
 Chained together the nodes give the same clean-voice slices, but the stem is
@@ -170,6 +216,7 @@ Category `audio` · outputs `output_folder` (STRING), `segment_list` (STRING),
 | `silence_min_duration` | `0.2` | Gaps shorter than this are not treated as silence. |
 | `keep_silence` | `0.08` | Natural padding kept around speech bounds. |
 | `phrase_max_seconds` | `4.5` | Phrase split mode: split speech longer than this at its silence gap (ideal piece 2.5–3 s, pieces <1 s avoided unless a single short word). |
+| `slice_video` | `off` | BOOLEAN switch: ON = also cut the **video track (no audio)** per segment as `<timestamp>.mp4` (same timestamp name, frame-accurate re-encode) — for lip detection / lip-sync on close-ups. See *Video slices for lip sync*. |
 | `naming_mode` | `HH.MM.SS.mmm` | `00.00.01.500` / `00.01.500` (`MM.SS.mmm`) / `1.500` (`seconds.mmm`) — from the subtitle start time. |
 | `output_folder` | empty | Empty = `<ComfyUI>/output/subtitle_audio_slices/<video name>`. Any absolute or relative path. |
 | `overwrite_mode` | `skip existing` | `skip existing` adds `_2`, `_3`... instead of clobbering. |
@@ -255,6 +302,11 @@ slicing the voice stem afterwards costs nothing extra.
   timeline: the slicer's cuts are sample-exact on the decoded audio timeline;
   container-level offsets (AAC priming etc.) affect every tool equally, so
   align dubs to the decoded audio, not to the container timestamps.
+* **Video slices don't line up with the voice slices** (`slice_video`) — the
+  console printed the >0.5 s duration-mismatch WARNING: the `audio_path`
+  audio does not come from the video in `video_path`. Point `video_path` at
+  the exact file the voice stem was separated from; slice timestamps are
+  taken from the audio timeline.
 * **Quiet speech trimmed away by the slicer** — lower `silence_noise_db`
   (e.g. −45) or `silence_min_duration`.
 
@@ -267,8 +319,16 @@ slicing the voice stem afterwards costs nothing extra.
 * Windows paths with backslashes are fine; pasted quotes are stripped; `~`
   expands; relative names resolve against ComfyUI's input/output folders
   (see *Paths: type or paste* above).
-* Version: 1.6.0 (new `subtitle_source` mode **phrase split (no subtitles)**:
-  speech phrases are detected on the track — the Demucs voice stem when
+* Version: 1.7.1 (the `slice_video` input is now a real BOOLEAN switch/toggle
+  on the node instead of a no/yes dropdown; "yes"/"no" values from v1.7.0
+  workflows still load). 1.7.0 added `slice_video`: besides the audio, the
+  video track is cut per segment — no audio — and saved as `<timestamp>.mp4`
+  under the same timestamp name, re-encoded frame-accurately with libx264
+  instead of keyframe-copied so clips stay usable for lip detection and
+  lip-sync; cut from `video_path`, warned when its duration differs from the
+  audio source by more than 0.5 s. 1.6.0 added the `subtitle_source` mode
+  **phrase split (no subtitles)** — speech phrases are detected on the track
+  (the Demucs voice stem when
   separation is on, or the `audio_path` file, which no longer requires
   `video_path` — and one piece is cut per phrase, named by the phrase start
   time with an empty `.txt` placeholder; phrases longer than

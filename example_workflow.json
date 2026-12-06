@@ -5,18 +5,38 @@
     {
       "id": 1,
       "type": "SubtitleAudioSlicer",
-      "pos": [240, 200],
-      "size": [460, 420],
+      "pos": [
+        240,
+        200
+      ],
+      "size": [
+        460,
+        420
+      ],
       "flags": {},
       "order": 0,
       "mode": 0,
       "inputs": [],
       "outputs": [
-        { "name": "output_folder", "type": "STRING", "links": null },
-        { "name": "segment_list", "type": "STRING", "links": null },
-        { "name": "segment_count", "type": "INT", "links": null }
+        {
+          "name": "output_folder",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "segment_list",
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "segment_count",
+          "type": "INT",
+          "links": null
+        }
       ],
-      "properties": { "Node name for S&R": "SubtitleAudioSlicer" },
+      "properties": {
+        "Node name for S&R": "SubtitleAudioSlicer"
+      },
       "widgets_values": [
         "C:/videos/lecture.mp4",
         "",
@@ -30,6 +50,8 @@
         -35.0,
         0.2,
         0.08,
+        4.5,
+        false,
         "HH.MM.SS.mmm",
         "",
         "skip existing"
@@ -38,8 +60,14 @@
     {
       "id": 2,
       "type": "Note",
-      "pos": [760, 200],
-      "size": [360, 200],
+      "pos": [
+        760,
+        200
+      ],
+      "size": [
+        360,
+        200
+      ],
       "flags": {},
       "order": 1,
       "mode": 0,

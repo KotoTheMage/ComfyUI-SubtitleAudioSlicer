@@ -21,6 +21,14 @@ separation is on), cuts one piece per phrase and writes an EMPTY
 `phrase_max_seconds` (default 4.5 s) is split at its silence gap - the gap
 whose halves land closest to the ideal 2.5-3 s length wins; pieces under
 1 s are avoided unless they are a single isolated short word.
+
+v1.7.0 adds the slice_video option: switched ON, besides the audio, the
+video track (no audio) is cut for every segment and saved as
+`<timestamp>.mp4` with the same timestamp name - kept frame-accurate
+(re-encoded, not keyframe-copied) so clips can be used for lip detection and
+lip-sync work on close-ups. v1.7.1 turned the v1.7.0 no/yes dropdown into a
+real BOOLEAN switch; "yes"/"no" values from a v1.7.0-saved workflow still
+load.
 """
 
 from __future__ import annotations
@@ -125,17 +133,15 @@ def _phrase_cues(silences, duration, max_len,
     return cues
 
 
-def _exists_fn(out_dir, dual, voice_suffix):
-    """Collision probe for unique_name: the segment's voice flac or txt existing."""
-    if dual:
-        return lambda c: (
-            os.path.exists(os.path.join(out_dir, f"{c}{voice_suffix}.flac")) or
-            os.path.exists(os.path.join(out_dir, c + ".txt"))
-        )
-    return lambda c: (
-        os.path.exists(os.path.join(out_dir, c + ".flac")) or
-        os.path.exists(os.path.join(out_dir, c + ".txt"))
-    )
+def _exists_fn(out_dir, dual, voice_suffix, video=False):
+    """Collision probe for unique_name: does the segment's audio flac (the
+    voice flac in dual mode), its txt or - with slice_video - the video mp4
+    already exist?"""
+    tails = [f"{voice_suffix}.flac" if dual else ".flac", ".txt"]
+    if video:
+        tails.append(".mp4")
+    return lambda c: any(
+        os.path.exists(os.path.join(out_dir, c + t)) for t in tails)
 
 
 class SubtitleAudioSlicer:
@@ -143,7 +149,9 @@ class SubtitleAudioSlicer:
 
     Optional Demucs separation writes a clean `_voice` FLAC per segment.
     Without subtitles, 'phrase split' mode cuts one piece per detected
-    speech phrase and writes empty .txt placeholders.
+    speech phrase and writes empty .txt placeholders. With the slice_video
+    switch on, a video-only <timestamp>.mp4 is saved per segment under the
+    same name.
     """
 
     @classmethod
@@ -235,6 +243,14 @@ class SubtitleAudioSlicer:
                                "that lands closest to the ideal 2.5-3 s piece "
                                "length wins, and pieces under 1 s are avoided "
                                "unless they are a single short word.",
+                }),
+                "slice_video": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Switch ON to also cut the VIDEO track (no audio) for "
+                               "every segment and save <timestamp>.mp4 with the same "
+                               "timestamp name - for lip detection / lip-sync on "
+                               "close-ups. Cut from video_path, re-encoded "
+                               "frame-accurately (not keyframe-copied).",
                 }),
                 "naming_mode": (list(NAMING_MODES), {
                     "tooltip": "File name format, derived from each subtitle's start "
@@ -349,11 +365,18 @@ class SubtitleAudioSlicer:
                 margin_seconds, silence_noise_db, silence_min_duration,
                 keep_silence, naming_mode, output_folder, overwrite_mode,
                 audio_path="", separation_model="off", device="auto",
-                voice_suffix="_voice", phrase_max_seconds=PHRASE_MAX_DEFAULT):
+                voice_suffix="_voice", phrase_max_seconds=PHRASE_MAX_DEFAULT,
+                slice_video=False):
         ff.require_binaries()
 
         dual = separation_model != "off"
         phrase_mode = subtitle_source == PHRASE_SOURCE
+        # BOOLEAN switch since v1.7.1; workflows saved on v1.7.0 may still
+        # hold the old "yes"/"no" combo values - accept both.
+        if isinstance(slice_video, str):
+            slice_video = slice_video.strip().lower() in ("yes", "true", "1", "on")
+        else:
+            slice_video = bool(slice_video)
         voice_suffix = _clean_suffix(voice_suffix, "_voice")
 
         video_path = resolve_input_path(video_path)
@@ -370,15 +393,22 @@ class SubtitleAudioSlicer:
             audio_file = video_path
         else:
             audio_file = audio_src
-            # with an audio override the video is only needed as subtitle source
+            # with an audio override the video is needed as subtitle source
+            # and/or as the slice_video source
             sub_file = resolve_input_path(subtitle_path)
             needs_video = (
-                not phrase_mode
-                and (subtitle_source == "embedded (video)"
-                     or (subtitle_source == "auto"
-                         and not (sub_file and os.path.isfile(sub_file))))
+                slice_video
+                or (not phrase_mode
+                    and (subtitle_source == "embedded (video)"
+                         or (subtitle_source == "auto"
+                             and not (sub_file and os.path.isfile(sub_file)))))
             )
             if needs_video and not (video_path and os.path.isfile(video_path)):
+                if slice_video:
+                    raise ValueError(
+                        "[SubtitleAudioSlicer] slice_video is 'yes' but the video "
+                        f"file was not found: {video_path or '(empty)'}"
+                    )
                 raise ValueError(
                     "[SubtitleAudioSlicer] audio_path overrides the audio, so "
                     "video_path is only needed for subtitles - but subtitle_source "
@@ -392,6 +422,13 @@ class SubtitleAudioSlicer:
         with tempfile.TemporaryDirectory(prefix="saslicer_") as tmp:
             if not ff.probe_has_audio(audio_file):
                 raise ValueError(f"[SubtitleAudioSlicer] no audio stream in {audio_file}")
+
+            # fail fast on video/slice problems BEFORE any expensive separation
+            if slice_video and not ff.probe_has_video(video_path):
+                raise ValueError(
+                    f"[SubtitleAudioSlicer] slice_video is 'yes' but {video_path} "
+                    "has no video stream (audio-only file?)"
+                )
 
             # fail fast on subtitle problems BEFORE any expensive separation
             cues = None if phrase_mode else self._load_cues(
@@ -412,6 +449,15 @@ class SubtitleAudioSlicer:
                 duration = ff.probe_duration(audio_file)
                 analysis = os.path.join(tmp, "audio.wav")
                 ff.extract_audio_to_wav(audio_file, analysis)
+
+            if slice_video and audio_src:
+                v_dur = ff.probe_duration(video_path)
+                if abs(v_dur - duration) > 0.5:
+                    print(f"[SubtitleAudioSlicer] WARNING: video duration "
+                          f"({v_dur:.2f}s) differs from the audio source "
+                          f"({duration:.2f}s) by more than 0.5 s. Video slices "
+                          "are cut at the audio timestamps - if the audio does "
+                          "not come from this exact video, cuts will not align.")
 
             silences = ff.detect_silence(analysis, silence_noise_db,
                                          silence_min_duration)
@@ -474,7 +520,7 @@ class SubtitleAudioSlicer:
 
                 name = unique_name(
                     out_dir, timestamp_name(cue.start, naming_mode),
-                    _exists_fn(out_dir, dual, voice_suffix),
+                    _exists_fn(out_dir, dual, voice_suffix, slice_video),
                     overwrite_mode, used)
                 txt_path = os.path.join(out_dir, name + ".txt")
 
@@ -488,6 +534,10 @@ class SubtitleAudioSlicer:
                 else:
                     ff.cut_flac(analysis, start, end,
                                 os.path.join(out_dir, name + ".flac"))
+                if slice_video:
+                    # same [start, end] window as the audio -> lip-sync safe
+                    ff.cut_video(video_path, start, end,
+                                 os.path.join(out_dir, name + ".mp4"))
                 with open(txt_path, "w", encoding="utf-8") as f:
                     f.write((cue.text + "\n") if cue.text else "")
 
@@ -508,6 +558,8 @@ class SubtitleAudioSlicer:
             msg += " (clean voice)"
         if phrase_mode:
             msg += " (phrase split, empty .txt placeholders)"
+        if slice_video:
+            msg += " (video-only .mp4 per segment)"
         if skipped:
             msg += f", skipped {len(skipped)} cue(s)"
         print(msg)

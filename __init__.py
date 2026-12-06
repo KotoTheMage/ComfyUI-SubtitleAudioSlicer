@@ -29,6 +29,13 @@ placeholder per piece. Phrases longer than phrase_max_seconds (default 4.5 s)
 are split at their silence gap - the split landing closest to the ideal
 2.5-3 s piece length wins; pieces under 1 s are avoided unless they are a
 single isolated short word.
+
+v1.7.0: slice_video - besides the audio, the video track (no audio) is cut
+for every segment and saved as <timestamp>.mp4 with the same timestamp name
+(from video_path). Clips are re-encoded frame-accurately instead of
+keyframe-copied so they stay usable for lip detection and lip-sync on
+close-ups. v1.7.1 turned the slice_video no/yes dropdown into a real BOOLEAN
+switch on the node; "yes"/"no" values from a v1.7.0-saved workflow still load.
 """
 
 import shutil
@@ -42,7 +49,7 @@ from .separator import NODE_CLASS_MAPPINGS as _SEP_MAPPINGS, \
 NODE_CLASS_MAPPINGS = {**_SLICER_MAPPINGS, **_SEP_MAPPINGS}
 NODE_DISPLAY_NAME_MAPPINGS = {**_SLICER_NAMES, **_SEP_NAMES}
 
-__version__ = "1.6.0"
+__version__ = "1.7.1"
 
 
 def _sas_remove_stale_web_dir() -> None:
